@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face Detection System</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
+        }
+        
+        h1 {
+            text-align: center;
+            color: white;
+            margin-bottom: 20px;
+            font-size: 2em;
+        }
+        
+        .video-wrapper {
+            background: black;
+            border-radius: 15px;
+            overflow: hidden;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.3);
+            position: relative;
+        }
+        
+        video, canvas {
+            width: 100%;
+            height: auto;
+            display: block;
+        }
+        
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+        
+        .controls {
+            margin-top: 20px;
+            text-align: center;
+        }
+        
+        button {
+            background: white;
+            border: none;
+            padding: 12px 30px;
+            font-size: 16px;
+            border-radius: 25px;
+            cursor: pointer;
+            margin: 0 10px;
+            transition: all 0.3s;
+            font-weight: bold;
+        }
+        
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+        }
+        
+        .btn-start {
+            background: #4CAF50;
+            color: white;
+        }
+        
+        .btn-stop {
+            background: #f44336;
+            color: white;
+        }
+        
+        .info-panel {
+            background: rgba(255,255,255,0.95);
+            padding: 20px;
+            border-radius: 10px;
+            margin-top: 20px;
+            text-align: center;
+        }
+        
+        .face-count {
+            font-size: 24px;
+            font-weight: bold;
+            color: #333;
+        }
+        
+        .status {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #ccc;
+            margin-right: 10px;
+            animation: pulse 1s infinite;
+        }
+        
+        .status.active {
+            background: #4CAF50;
+        }
+        
+        .status.inactive {
+            background: #f44336;
+            animation: none;
+        }
+        
+        @keyframes pulse {
+            0% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.5; transform: scale(1.2); }
+            100% { opacity: 1; transform: scale(1); }
+        }
+        
+        .error {
+            color: #f44336;
+            margin-top: 10px;
+            display: none;
+        }
+        
+        .error.show {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎭 Real-Time Face Detection System</h1>
+        
+        <div class="video-wrapper">
+            <video id="video" autoplay playsinline></video>
+            <canvas id="canvas"></canvas>
+        </div>
+        
+        <div class="controls">
+            <button id="startBtn" class="btn-start">▶ Start Camera</button>
+            <button id="stopBtn" class="btn-stop" disabled>⏹ Stop Camera</button>
+        </div>
+        
+        <div class="info-panel">
+            <div>
+                <span id="statusIndicator" class="status inactive"></span>
+                <span class="face-count">👤 Faces Detected: <span id="faceCount">0</span></span>
+            </div>
+            <div id="errorMsg" class="error"></div>
+        </div>
+    </div>
+    
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const faceCountSpan = document.getElementById('faceCount');
+        const statusIndicator = document.getElementById('statusIndicator');
+        const errorMsg = document.getElementById('errorMsg');
+        
+        let stream = null;
+        let ws = null;
+        let animationId = null;
+        
+        async function startCamera() {
+            try {
+                // Reset error
+                errorMsg.classList.remove('show');
+                errorMsg.textContent = '';
+                
+                // Get camera access
+                stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { 
+                        width: { ideal: 640 },
+                        height: { ideal: 480 },
+                        facingMode: 'user'
+                    } 
+                });
+                
+                video.srcObject = stream;
+                await video.play();
+                
+                // Set canvas size
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+                statusIndicator.className = 'status active';
+                
+                // Connect WebSocket
+                connectWebSocket();
+                
+                // Start processing
+                processFrame();
+                
+            } catch (err) {
+                console.error('Error accessing camera:', err);
+                errorMsg.textContent = 'Could not access camera. Please ensure you have granted permission and no other app is using the camera.';
+                errorMsg.classList.add('show');
+            }
+        }
+        
+        function connectWebSocket() {
+            try {
+                ws = new WebSocket('ws://localhost:8000/ws');
+                
+                ws.onopen = () => {
+                    console.log('WebSocket connected');
+                    statusIndicator.className = 'status active';
+                };
+                
+                ws.onmessage = (event) => {
+                    const data = JSON.parse(event.data);
+                    faceCountSpan.textContent = data.face_count;
+                    
+                    // Draw processed frame
+                    const img = new Image();
+                    img.onload = () => {
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    };
+                    img.src = 'data:image/jpeg;base64,' + data.frame;
+                };
+                
+                ws.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                    statusIndicator.className = 'status inactive';
+                    errorMsg.textContent = 'WebSocket connection error. Make sure backend is running on port 8000.';
+                    errorMsg.classList.add('show');
+                };
+                
+                ws.onclose = () => {
+                    console.log('WebSocket disconnected');
+                    statusIndicator.className = 'status inactive';
+                };
+                
+            } catch (err) {
+                console.error('WebSocket connection failed:', err);
+                errorMsg.textContent = 'Failed to connect to backend server. Make sure it\'s running on port 8000.';
+                errorMsg.classList.add('show');
+            }
+        }
+        
+        function processFrame() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                animationId = requestAnimationFrame(processFrame);
+                return;
+            }
+            
+            if (video.videoWidth > 0 && video.videoHeight > 0) {
+                // Create temporary canvas to capture frame
+                const tempCanvas = document.createElement('canvas');
+                tempCanvas.width = video.videoWidth;
+                tempCanvas.height = video.videoHeight;
+                const tempCtx = tempCanvas.getContext('2d');
+                tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
+                
+                // Convert to blob and send
+                tempCanvas.toBlob((blob) => {
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(blob);
+                    }
+                }, 'image/jpeg', 0.8);
+            }
+            
+            animationId = requestAnimationFrame(processFrame);
+        }
+        
+        function stopCamera() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                stream = null;
+            }
+            
+            if (ws) {
+                ws.close();
+                ws = null;
+            }
+            
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+                animationId = null;
+            }
+            
+            // Clear canvas
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+            faceCountSpan.textContent = '0';
+            statusIndicator.className = 'status inactive';
+        }
+        
+        // Event listeners
+        startBtn.addEventListener('click', startCamera);
+        stopBtn.addEventListener('click', stopCamera);
+        
+        // Update canvas size when video metadata loads
+        video.addEventListener('loadedmetadata', () => {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+        });
+        
+        console.log('Page loaded. Click Start Camera to begin.');
+    </script>
+</body>
+</html>
